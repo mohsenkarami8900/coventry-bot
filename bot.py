@@ -31,20 +31,28 @@ FORCE_RUN = os.environ.get("FORCE_RUN", "") == "1"  # نادیده گرفتن چ
 DRY_RUN = os.environ.get("DRY_RUN", "") == "1"  # فقط چاپ کن، ارسال نکن
 MODE = (os.environ.get("MODE", "").strip().lower() or "both")  # both / text / image
 
-# --- زمان‌بندیِ ساده: یه تلاشِ خودکار در روز، هدف حوالیِ ۱۰:۰۷ صبحِ لندن ---
+# --- زمان‌بندی: یه تلاشِ خودکار در روز، هدف حوالیِ ۱۰:۰۷ صبحِ لندن ---
 # daily.yml دو تا cron داره (یکی برای فصل تابستان UK با یکی برای زمستون) که هر روز حوالیِ
-# ۱۰:۰۷ لندن شلیک می‌شن. مهم: اینجا دیگه هیچ بازه‌ی ساعتیِ باریکی چک نمی‌شه و هر اجرای
-# schedule (هر ساعتی که واقعاً اجرا بشه، چون گیت‌هاب گاهی دیر اجرا می‌کنه) مجاز به ارساله؛
-# تنها چیزی که جلوی تکرار رو می‌گیره last_run.json هست (یک‌بار در روز). اگه گیت‌هاب اصلاً
-# امروز اجرا نشه، هیچی خودکار نمی‌ره و خودِ کاربر دستی از لینک پایین اجرا می‌کنه.
+# ۱۰:۰۷ لندن شلیک می‌شن. چون گیت‌هاب گاهی schedule رو با تاخیر (یا حتی خیلی زودتر از موعد -
+# کرونِ فصل اشتباه) اجرا می‌کنه، اینجا یه بازه‌ی ساعتیِ منطقی چک می‌شه: فقط اگه اجرای
+# خودکار (schedule) توی این بازه بیفته واقعاً ارسال می‌کنه؛ هر اجرای schedule که زودتر یا
+# دیرتر از این بازه باشه (مثلاً ساعت ۶-۷ صبح یا عصر) بی‌سروصدا رد می‌شه، ارسال نمی‌کنه.
+# اجرای دستی (IS_DISPATCH) از این بازه کاملاً معافه و هر ساعتی که بزنی ارسال می‌کنه.
+AUTO_SEND_START = (9, 30)   # قبل از این ساعت، اجرای خودکار (schedule) ارسال نمی‌کنه
+AUTO_SEND_END = (11, 30)    # بعد از این ساعت هم اجرای خودکار (schedule) دیگه ارسال نمی‌کنه -
+                            # خودت دستی از لینک پایین پیام هشدار اجرا کن.
 ALERT_HOUR = 10         # اگه تا این ساعت:دقیقه چیزی نرفته بود، به ادمین هشدار بده که دستی اجرا کنه (پشتیبان؛
 ALERT_MINUTE = 35       # پشتیبانِ داخلیه، فقط وقتی کار می‌کنه که گیت‌هاب اصلاً اجرا بشه - بک‌آپ اصلی، healthchecks.io خارجیه، پایین‌تر)
 TZ = ZoneInfo("Europe/London")
 
 # نوع رویدادی که این اجرا رو شروع کرده: "schedule" (کرون خودِ گیت‌هاب) یا "workflow_dispatch"
-# (دکمه‌ی Run workflow - چه با کلیک خودِ کاربر، چه با سرویس خارجی از طریق API). فقط برای لاگ/دیباگه؛
-# دیگه هیچ محدودیتی روی schedule اعمال نمی‌شه.
+# (دکمه‌ی Run workflow - چه با کلیک خودِ کاربر، چه با سرویس خارجی از طریق API).
+# اجرای دستی (IS_DISPATCH): هم از بازه‌ی ساعتی معافه، هم همیشه واقعاً ارسال می‌کنه - حتی اگه
+# امروز قبلاً (خودکار یا دستی) رفته باشه؛ یعنی هر چندبار که دستی بزنی، دوباره می‌فرسته.
+# اجرای خودکار (schedule) برعکس: هم باید توی بازه‌ی ساعتی بیفته، هم اگه امروز قبلاً
+# (دستی یا خودکار) رفته باشه، دیگه دوباره نمی‌فرسته.
 EVENT_NAME = os.environ.get("EVENT_NAME", "").strip()
+IS_DISPATCH = EVENT_NAME == "workflow_dispatch"
 
 WORKFLOW_DISPATCH_URL = "https://github.com/mohsenkarami8900/coventry-bot/actions/workflows/daily.yml"
 
@@ -287,6 +295,8 @@ def build_price_message(now: datetime, p: dict, tether_buy: str, tether_sell: st
 🔹فروش تتر به پوند: {tether_sell}
 مبلغ زیر ۱۰۰۰ تتر، شامل ۱۰ تتر کارمزد می‌باشد.
 
+⏳زمان انجام تراکنش (واریز وجه/حواله) بین 24 الی 48 ساعت می‌باشد.
+
 ساعت کار :
 دوشنبه تا شنبه از ساعت 10:00 الی 17:00
 
@@ -398,9 +408,20 @@ def main() -> int:
             state[key] = True
             save_state(state)
 
+    # دستی = همیشه مجاز به ارسال (هم بی‌نیاز از چک بازه‌ی ساعتی، هم بی‌نیاز از چک «قبلاً رفته یا نه»).
+    now_t = (now.hour, now.minute)
+    in_window = IS_DISPATCH or (AUTO_SEND_START <= now_t < AUTO_SEND_END)
+    effective_force = FORCE_RUN or IS_DISPATCH
+
     try:
+        if not in_window:
+            print(f"London time is {now:%H:%M} (event=schedule), outside the "
+                  f"{AUTO_SEND_START[0]:02d}:{AUTO_SEND_START[1]:02d}-{AUTO_SEND_END[0]:02d}:{AUTO_SEND_END[1]:02d} "
+                  f"auto-send window - skipping send (run manually if needed).")
+            return 0
+
         if now.weekday() == 6:  # یکشنبه: فقط پیام تعطیلی، نه قیمت و نه عکس
-            if not FORCE_RUN and state.get("closed_sent"):
+            if not effective_force and state.get("closed_sent"):
                 print("closed message already sent today - skipping (duplicate run).")
                 return 0
             tg_send(CHANNEL, build_closed_message(now))
@@ -410,8 +431,8 @@ def main() -> int:
 
         # قیمت فقط یک‌بار خوانده و محاسبه می‌شود تا پیام متنی (۱۰:۰۰) و عکس (۱۰:۳۰)
         # دقیقاً همین یک قیمت را نشان بدهند، نه دو قیمتِ جدا از دو بار خواندن سایت.
-        need_text = MODE in ("text", "both") and (FORCE_RUN or not state.get("text_sent"))
-        need_image = MODE in ("image", "both") and (FORCE_RUN or not state.get("image_sent"))
+        need_text = MODE in ("text", "both") and (effective_force or not state.get("text_sent"))
+        need_image = MODE in ("image", "both") and (effective_force or not state.get("image_sent"))
         if not need_text and not need_image:
             print("already sent today (text & image) - skipping (duplicate run, probably the backup cron).")
             return 0

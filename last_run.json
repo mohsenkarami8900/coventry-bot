@@ -1,4 +1,6 @@
 {
   "date": "2026-12-08",
-  "alert_sent": true
+  "alert_sent": true,
+  "text_sent": true,
+  "image_sent": true
 }
